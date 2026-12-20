@@ -1,0 +1,11 @@
+scripts:
+  setup: ./scripts/orca-vm/setup.sh
+
+environmentRecipes:
+  - id: docker-ssh
+    name: Local Docker (SSH)
+    create: ./scripts/orca-vm/docker.sh create
+    suspend: ./scripts/orca-vm/docker.sh suspend
+    resume: ./scripts/orca-vm/docker.sh resume
+    destroy: ./scripts/orca-vm/docker.sh destroy
+    passEnv: [SSH_AUTH_SOCK, GH_CONFIG_DIR, OPCODE_ORCA_IMAGE, OPCODE_ORCA_SSH_KEY, OPCODE_ORCA_PUSH_URL]
