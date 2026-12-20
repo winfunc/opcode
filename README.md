@@ -236,6 +236,51 @@ brew install pkg-config
 
 ### Build Steps
 
+#### Orca workspace on local Docker
+
+The `docker-ssh` recipe needs a running local Docker engine, `gh`, `jq`, and an existing SSH key
+pair. It uses `~/.ssh/id_ed25519` by default. Set `OPCODE_ORCA_SSH_KEY` in Orca's environment to
+use another absolute key path. If the private key has a passphrase, load it into the SSH agent
+available to Orca. Sign in to GitHub on the desktop with `gh auth login` if needed.
+
+Build the image and sign in to the two coding agents in a temporary container.
+
+```bash
+docker build -t opcode-orca:base scripts/orca-vm
+docker run -d --name opcode-orca-auth --entrypoint sleep opcode-orca:base infinity
+docker exec -it -u node opcode-orca-auth codex login --device-auth
+docker exec -it -u node opcode-orca-auth claude auth login
+docker exec -u node opcode-orca-auth codex login status &&
+  docker exec -u node opcode-orca-auth claude auth status &&
+  docker commit --change='ENTRYPOINT ["/usr/local/bin/orca-docker-ssh-entrypoint"]' \
+    opcode-orca-auth opcode-orca:auth &&
+  docker rm -f opcode-orca-auth
+```
+
+Keep the authenticated image local. It contains the agents' sign-in state. Repeat the sign-in steps
+when the credentials expire. Use `OPCODE_ORCA_IMAGE` to select a different local authenticated tag.
+
+Set `OPCODE_ORCA_PUSH_URL` in Orca's environment if you push to a fork. By default the container
+uses the desktop checkout's `origin` push URL. Each container takes GitHub credentials from
+`gh auth` and keeps them in Git's in-memory cache. Suspending and resuming the workspace refreshes
+the cache. The container listens for SSH only on a random localhost port.
+
+Run the recipe doctor from the desktop checkout and the environment doctor in the Linux workspace.
+
+```bash
+# Desktop checkout
+orca vm recipe doctor docker-ssh --json
+orca vm recipe doctor docker-ssh --provision --json
+# Linux workspace
+orca-ide vm env doctor --run-setup --json
+```
+
+Orca reads the workspace picker from the primary checkout. Choose **Local Docker (SSH)** after
+the recipe is present there. Workspace setup installs the locked Bun dependencies, builds the
+frontend assets, and fetches the locked Rust dependencies.
+
+#### Manual build
+
 1. **Clone the Repository**
    ```bash
    git clone https://github.com/getAsterisk/opcode.git
