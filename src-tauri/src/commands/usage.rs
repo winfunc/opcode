@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use serde_json;
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use tauri::command;
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -249,7 +249,51 @@ fn get_earliest_timestamp(path: &PathBuf) -> Option<String> {
     None
 }
 
-fn get_all_usage_entries(claude_path: &PathBuf) -> Vec<UsageEntry> {
+/// Map a linked worktree to the main checkout, keeping the project subdirectory.
+fn main_worktree_path(project: &str) -> Option<String> {
+    let path = Path::new(project);
+    if !path.is_absolute() || !path.is_dir() {
+        return None;
+    }
+    let root = path.ancestors().find(|p| p.join(".git").exists())?;
+    if !root.join(".git").is_file() {
+        return None;
+    }
+
+    let mut git = std::process::Command::new("git");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        git.creation_flags(0x08000000); // CREATE_NO_WINDOW
+    }
+    let output = git
+        .arg("-C")
+        .arg(root)
+        .args(["rev-parse", "--path-format=absolute", "--git-common-dir"])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let common = std::str::from_utf8(&output.stdout)
+        .ok()?
+        .trim_end_matches(['\r', '\n']);
+    let common = Path::new(common);
+    if !common.is_absolute() || common.file_name()? != ".git" {
+        return None;
+    }
+    let mut main: PathBuf = common.parent()?.components().collect();
+    if path != root {
+        main.push(path.strip_prefix(root).ok()?);
+    }
+    main.into_os_string().into_string().ok()
+}
+
+fn group_worktrees_enabled() -> bool {
+    std::env::var("OPCODE_GROUP_WORKTREES").as_deref() == Ok("1")
+}
+
+fn get_all_usage_entries(claude_path: &Path, group_worktrees: bool) -> Vec<UsageEntry> {
     let mut all_entries = Vec::new();
     let mut processed_hashes = HashSet::new();
     let projects_dir = claude_path.join("projects");
@@ -282,6 +326,19 @@ fn get_all_usage_entries(claude_path: &PathBuf) -> Vec<UsageEntry> {
         all_entries.extend(entries);
     }
 
+    if group_worktrees {
+        // Resolve each working directory only once, even for long sessions.
+        let mut projects = HashMap::new();
+        for entry in &mut all_entries {
+            let path = projects
+                .entry(entry.project_path.clone())
+                .or_insert_with(|| main_worktree_path(&entry.project_path));
+            if let Some(path) = path {
+                entry.project_path.clone_from(path);
+            }
+        }
+    }
+
     // Sort by timestamp
     all_entries.sort_by(|a, b| a.timestamp.cmp(&b.timestamp));
 
@@ -294,7 +351,7 @@ pub fn get_usage_stats(days: Option<u32>) -> Result<UsageStats, String> {
         .ok_or("Failed to get home directory")?
         .join(".claude");
 
-    let all_entries = get_all_usage_entries(&claude_path);
+    let all_entries = get_all_usage_entries(&claude_path, group_worktrees_enabled());
 
     if all_entries.is_empty() {
         return Ok(UsageStats {
@@ -454,7 +511,7 @@ pub fn get_usage_by_date_range(start_date: String, end_date: String) -> Result<U
         .ok_or("Failed to get home directory")?
         .join(".claude");
 
-    let all_entries = get_all_usage_entries(&claude_path);
+    let all_entries = get_all_usage_entries(&claude_path, group_worktrees_enabled());
 
     // Parse dates
     let start = NaiveDate::parse_from_str(&start_date, "%Y-%m-%d").or_else(|_| {
@@ -627,7 +684,7 @@ pub fn get_usage_details(
         .ok_or("Failed to get home directory")?
         .join(".claude");
 
-    let mut all_entries = get_all_usage_entries(&claude_path);
+    let mut all_entries = get_all_usage_entries(&claude_path, false);
 
     // Filter by project if specified
     if let Some(project) = project_path {
@@ -652,7 +709,7 @@ pub fn get_session_stats(
         .ok_or("Failed to get home directory")?
         .join(".claude");
 
-    let all_entries = get_all_usage_entries(&claude_path);
+    let all_entries = get_all_usage_entries(&claude_path, false);
 
     let since_date = since.and_then(|s| NaiveDate::parse_from_str(&s, "%Y%m%d").ok());
     let until_date = until.and_then(|s| NaiveDate::parse_from_str(&s, "%Y%m%d").ok());
@@ -711,4 +768,73 @@ pub fn get_session_stats(
     }
 
     Ok(by_session)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn grouping_combines_linked_worktrees_but_keeps_subprojects_separate() {
+        let dir = tempfile::tempdir().unwrap();
+        let canonical = dir.path().canonicalize().unwrap();
+        let root = canonical.as_path();
+        #[cfg(windows)]
+        let root = dir.path();
+        let git = |args: &[&str]| {
+            assert!(std::process::Command::new("git")
+                .current_dir(root)
+                .args(args)
+                .status()
+                .unwrap()
+                .success());
+        };
+        git(&["init", "main"]);
+        git(&[
+            "-C",
+            "main",
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.org",
+            "commit",
+            "--allow-empty",
+            "-m",
+            "initial",
+        ]);
+        git(&[
+            "-C",
+            "main",
+            "worktree",
+            "add",
+            "--detach",
+            "../linked tree",
+        ]);
+
+        let paths = ["main", "linked tree", "linked tree/app", "standalone"];
+        for (i, path) in paths.iter().enumerate() {
+            let cwd = root.join(path);
+            fs::create_dir_all(&cwd).unwrap();
+            let log_dir = root.join("projects").join(i.to_string());
+            fs::create_dir_all(&log_dir).unwrap();
+            let record = serde_json::json!({
+                "cwd": cwd,
+                "timestamp": format!("2026-01-01T00:00:0{i}Z"),
+                "message": {"model": "sonnet-4", "usage": {"input_tokens": 100}},
+            });
+            fs::write(log_dir.join("run.jsonl"), record.to_string()).unwrap();
+        }
+
+        let projects = |group| {
+            get_all_usage_entries(root, group)
+                .into_iter()
+                .map(|e| PathBuf::from(e.project_path))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(projects(false), paths.map(|p| root.join(p)));
+        assert_eq!(
+            projects(true),
+            ["main", "main", "main/app", "standalone"].map(|p| root.join(p))
+        );
+    }
 }

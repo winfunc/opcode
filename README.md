@@ -143,6 +143,12 @@ Menu → Usage Dashboard → View Analytics
 - Export data for reports
 - Set up usage alerts (coming soon)
 
+By default, each working directory is a separate project. Launch the desktop
+app with `OPCODE_GROUP_WORKTREES=1` to combine linked Git worktrees under the
+main checkout in the project totals. For example, `feature/app` and `main/app`
+share a row while `main/docs` stays separate. This needs Git 2.31 or newer on
+your PATH. Missing worktrees keep their recorded paths, as do individual sessions.
+
 ### Working with MCP Servers
 
 ```
