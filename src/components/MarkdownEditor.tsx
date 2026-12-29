@@ -16,6 +16,7 @@ interface MarkdownEditorProps {
    * Optional className for styling
    */
   className?: string;
+  onDirtyChange?: (dirty: boolean) => void;
 }
 
 /**
@@ -26,6 +27,7 @@ interface MarkdownEditorProps {
  */
 export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
   className,
+  onDirtyChange,
 }) => {
   const [content, setContent] = useState<string>("");
   const [originalContent, setOriginalContent] = useState<string>("");
@@ -35,6 +37,10 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
   const [toast, setToast] = useState<{ message: string; type: "success" | "error" } | null>(null);
   
   const hasChanges = content !== originalContent;
+
+  useEffect(() => {
+    onDirtyChange?.(hasChanges);
+  }, [hasChanges, onDirtyChange]);
   
   // Load the system prompt on mount
   useEffect(() => {

@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useEffect } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useTabState } from '@/hooks/useTabState';
 import { useScreenTracking } from '@/hooks/useAnalytics';
@@ -29,7 +29,10 @@ interface TabPanelProps {
 }
 
 const TabPanel: React.FC<TabPanelProps> = ({ tab, isActive }) => {
-  const { updateTab } = useTabState();
+  const { updateTab, markTabAsChanged } = useTabState();
+  const handleMarkdownDirtyChange = useCallback((dirty: boolean) => {
+    markTabAsChanged(tab.id, dirty);
+  }, [tab.id, markTabAsChanged]);
   const [projects, setProjects] = React.useState<Project[]>([]);
   const [selectedProject, setSelectedProject] = React.useState<Project | null>(null);
   const [sessions, setSessions] = React.useState<Session[]>([]);
@@ -317,7 +320,7 @@ const TabPanel: React.FC<TabPanelProps> = ({ tab, isActive }) => {
       case 'claude-md':
         return (
           <div className="h-full">
-            <MarkdownEditor onBack={() => {}} />
+            <MarkdownEditor onBack={() => {}} onDirtyChange={handleMarkdownDirtyChange} />
           </div>
         );
       
